@@ -12,7 +12,8 @@ psycopg2; `_connect()` returns the right connection.
 
 import os
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 try:
     import psycopg2
@@ -32,6 +33,18 @@ GLOBAL_FEED_USER_ID = "__global__"
 # get_products_for_user() double as a viewable history of what each method
 # posted, without touching per-user search data.
 METHOD_FEED_USER_IDS = {1: "__method1__", 2: "__method2__"}
+
+# Daily Creators API accounting follows German local time, including the
+# CET/CEST daylight-saving transition.
+METHOD_BUDGET_TIMEZONE = ZoneInfo("Europe/Berlin")
+
+
+def _method_budget_date(now=None):
+    """Return the date used for daily method-scanner counters."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now.astimezone(METHOD_BUDGET_TIMEZONE).strftime("%Y-%m-%d")
 
 
 def _connect():
@@ -871,7 +884,7 @@ def bump_method_stats(marketplace, category, method, date=None, **increments):
     asins_scanned, cache_skipped, keepa_rejected, ai_rejected, posted)."""
     if not increments:
         return
-    date = date or datetime.utcnow().strftime("%Y-%m-%d")
+    date = date or _method_budget_date()
     conn = _connect()
     c = conn.cursor()
     try:
@@ -891,7 +904,7 @@ def bump_method_stats(marketplace, category, method, date=None, **increments):
 
 def get_method_stats(date=None):
     """Return today's (or `date`'s) per marketplace/category/method rows."""
-    date = date or datetime.utcnow().strftime("%Y-%m-%d")
+    date = date or _method_budget_date()
     conn = _connect()
     c = conn.cursor()
     c.execute(_q("SELECT * FROM method_stats WHERE date=?"), (date,))

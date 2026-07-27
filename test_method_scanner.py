@@ -1,5 +1,7 @@
 import unittest
+from datetime import datetime, timezone
 
+from database import _method_budget_date
 from filters import DealFilters
 
 
@@ -39,6 +41,26 @@ class TestCurrencyDropGate(unittest.TestCase):
         self.assertEqual(5760, continuous_reserve)
         self.assertEqual(37440, method_budget)
         self.assertEqual(24, tick_seconds)
+
+    def test_daily_budget_date_resets_at_german_midnight_in_summer(self):
+        self.assertEqual(
+            "2026-07-27",
+            _method_budget_date(datetime(2026, 7, 27, 21, 59, tzinfo=timezone.utc)),
+        )
+        self.assertEqual(
+            "2026-07-28",
+            _method_budget_date(datetime(2026, 7, 27, 22, 0, tzinfo=timezone.utc)),
+        )
+
+    def test_daily_budget_date_resets_at_german_midnight_in_winter(self):
+        self.assertEqual(
+            "2026-01-27",
+            _method_budget_date(datetime(2026, 1, 27, 22, 59, tzinfo=timezone.utc)),
+        )
+        self.assertEqual(
+            "2026-01-28",
+            _method_budget_date(datetime(2026, 1, 27, 23, 0, tzinfo=timezone.utc)),
+        )
 
 
 if __name__ == "__main__":
