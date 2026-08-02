@@ -32,7 +32,9 @@ import json
 import logging
 import math
 import os
+import threading
 import time
+import uuid
 from datetime import datetime
 
 from creators_search import CreatorsSearch
@@ -52,7 +54,9 @@ from database import (
     bump_method_stats,
     get_method_stats,
     get_method_engine_state,
-    update_method_engine_state,
+    claim_method_engine,
+    renew_method_engine_lease,
+    update_method_engine_state_if_owner,
     insert_product,
     METHOD_FEED_USER_IDS,
 )
@@ -82,9 +86,13 @@ def _load_json(path):
 class MethodScanner:
     """One scan tick = one price-window batch for one (category, method) node."""
 
-    def __init__(self, config):
+    def __init__(self, config, owner_id=None):
         self.config = config
         mt = config.get("method_test", {}) or {}
+        self.owner_id = owner_id or f"method-scanner:{os.getpid()}:{uuid.uuid4().hex}"
+        self.engine_lease_seconds = max(
+            30.0, float(mt.get("engine_lease_seconds", 90))
+        )
 
         self.marketplaces = ["DE"]
         self.marketplace = "DE"
@@ -242,15 +250,17 @@ class MethodScanner:
 
     # --------------------------------------------------------------- scan tick
 
-    @staticmethod
-    def _engine_enabled():
-        """Read the shared switch at operation boundaries.
+    def _engine_enabled(self):
+        """Renew the shared lease and read the enabled/owner state.
 
         A scan tick includes several slow external calls. Checking only once at
         the start meant a paused engine could continue scoring and posting the
-        rest of an in-flight batch for minutes.
+        rest of an in-flight batch for minutes. Checking ownership as well as
+        ``enabled`` prevents a second worker from doing the same work.
         """
-        return bool(get_method_engine_state().get("enabled"))
+        return renew_method_engine_lease(
+            self.owner_id, self.engine_lease_seconds
+        )
 
     def run_once(self):
         """Execute one tick against the next enabled node in the round robin.
@@ -259,11 +269,24 @@ class MethodScanner:
         now = datetime.utcnow().isoformat()
 
         if not state.get("enabled"):
-            update_method_engine_state(running=0, last_heartbeat=now)
+            return None
+
+        # The database lease is the single-worker gate.  A second worker keeps
+        # looping, but it cannot enter a scan while another live worker owns
+        # the engine.
+        if not claim_method_engine(self.owner_id, self.engine_lease_seconds):
+            return None
+
+        # Re-read after the claim so rr_pointer and enabled reflect the same
+        # owner that won the atomic update.  A pause may have landed between
+        # the initial read and the claim.
+        state = get_method_engine_state()
+        if not state.get("enabled") or state.get("owner_id") != self.owner_id:
             return None
 
         if self._budget_exhausted():
-            update_method_engine_state(
+            update_method_engine_state_if_owner(
+                self.owner_id,
                 running=0, last_heartbeat=now,
                 current_target=f"Daily budget reached ({self.daily_budget_requests} calls) — resumes tomorrow",
             )
@@ -276,8 +299,11 @@ class MethodScanner:
             if int(n["method"]) == 1 and n["marketplace"] == "DE"
         ]
         if not nodes:
-            update_method_engine_state(running=0, last_heartbeat=now,
-                                       current_target="No categories enabled")
+            update_method_engine_state_if_owner(
+                self.owner_id,
+                running=0, last_heartbeat=now,
+                current_target="No categories enabled",
+            )
             return None
 
         pointer = int(state.get("rr_pointer", 0) or 0) % len(nodes)
@@ -289,17 +315,23 @@ class MethodScanner:
             f'DE · {node["category"]} · credentials {credential_source} · '
             f'€{node.get("current_min_price", 0):.0f}+'
         )
-        update_method_engine_state(
+        if not update_method_engine_state_if_owner(
+            self.owner_id,
             running=1, rr_pointer=(pointer + 1) % len(nodes),
             last_heartbeat=now, current_target=human, last_error=None,
-        )
+        ):
+            return None
         logger.info(f"[METHOD] tick: {human}")
 
         try:
             self._process_node(node, credential_source)
         except Exception as e:
             logger.exception(f"[METHOD] node processing error: {e}")
-            update_method_engine_state(last_error=str(e)[:200], last_heartbeat=datetime.utcnow().isoformat())
+            update_method_engine_state_if_owner(
+                self.owner_id,
+                last_error=str(e)[:200],
+                last_heartbeat=datetime.utcnow().isoformat(),
+            )
         return node
 
     def _budget_exhausted(self):
@@ -341,6 +373,9 @@ class MethodScanner:
 
         self._advance_price_cursor(marketplace, category, method, browse_node_id, min_price, items)
 
+        if not self._engine_enabled():
+            return
+
         if not items:
             return
 
@@ -373,6 +408,9 @@ class MethodScanner:
         update_method_node_price(marketplace, category, method, browse_node_id, new_cursor)
 
     def _cache_and_keepa_gate(self, marketplace, category, method, items):
+        if not self._engine_enabled():
+            return []
+
         # ---- price-aware ASIN cache check, BEFORE spending a Keepa call ----
         by_asin = {}
         for it in items:
@@ -474,6 +512,8 @@ class MethodScanner:
 
     def _send_trash(self, method, it, asin, price, reason, marketplace=None):
         """Post a Keepa/AI reject to the method's trash channel (if wired)."""
+        if not self._engine_enabled():
+            return
         trash_url = (self.webhook_by_method.get(method) or {}).get("trash", "")
         if not trash_url:
             return
@@ -550,6 +590,10 @@ class MethodScanner:
             # Route by Keepa drop %: >=90 / >=70 / >=50 (below 50 was trashed above).
             webhook_url = webhooks.get(tier, "")
 
+            # Do not send a product after a pause landed during scoring.
+            if not self._engine_enabled():
+                break
+
             sent = False
             try:
                 sent = self.discord.send(product, webhook_url=webhook_url)
@@ -610,8 +654,23 @@ class MethodScanLoop:
 
     def __init__(self, config):
         self.config = config
-        self.scanner = MethodScanner(config)
+        self.owner_id = f"method-worker:{os.getpid()}:{uuid.uuid4().hex}"
+        self.scanner = MethodScanner(config, owner_id=self.owner_id)
         self.interval = self.scanner.tick_seconds
+        self.lease_heartbeat_seconds = max(
+            5.0, min(30.0, self.scanner.engine_lease_seconds / 3.0)
+        )
+        self._lease_stop = threading.Event()
+
+    def _renew_lease_forever(self):
+        """Keep ownership alive while a slow API/AI call is in flight."""
+        while not self._lease_stop.wait(self.lease_heartbeat_seconds):
+            try:
+                renew_method_engine_lease(
+                    self.owner_id, self.scanner.engine_lease_seconds
+                )
+            except Exception as e:
+                logger.warning(f"[METHOD] lease heartbeat failed: {e}")
 
     def run_forever(self):
         logger.info(
@@ -621,18 +680,30 @@ class MethodScanLoop:
             self.scanner.credential_marketplaces,
             self.scanner.daily_budget_requests,
         )
-        while True:
-            tick_started = time.monotonic()
-            try:
-                self.scanner.run_once()
-            except Exception as e:
-                logger.exception(f"[METHOD] tick failed: {e}")
+        lease_thread = threading.Thread(
+            target=self._renew_lease_forever,
+            name="method-engine-lease-heartbeat",
+            daemon=True,
+        )
+        lease_thread.start()
+        try:
+            while True:
+                tick_started = time.monotonic()
                 try:
-                    update_method_engine_state(last_error=str(e)[:200],
-                                               last_heartbeat=datetime.utcnow().isoformat())
-                except Exception:
-                    pass
-            # Maintain the configured start-to-start cadence. API pagination
-            # time counts toward the interval instead of being added on top.
-            elapsed = time.monotonic() - tick_started
-            time.sleep(max(0.0, self.interval - elapsed))
+                    self.scanner.run_once()
+                except Exception as e:
+                    logger.exception(f"[METHOD] tick failed: {e}")
+                    try:
+                        update_method_engine_state_if_owner(
+                            self.owner_id,
+                            last_error=str(e)[:200],
+                            last_heartbeat=datetime.utcnow().isoformat(),
+                        )
+                    except Exception:
+                        pass
+                # Maintain the configured start-to-start cadence. API pagination
+                # time counts toward the interval instead of being added on top.
+                elapsed = time.monotonic() - tick_started
+                time.sleep(max(0.0, self.interval - elapsed))
+        finally:
+            self._lease_stop.set()

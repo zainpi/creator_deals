@@ -12,6 +12,7 @@ psycopg2; `_connect()` returns the right connection.
 
 import os
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -37,6 +38,11 @@ METHOD_FEED_USER_IDS = {1: "__method1__", 2: "__method2__"}
 # Daily Creators API accounting follows German local time, including the
 # CET/CEST daylight-saving transition.
 METHOD_BUDGET_TIMEZONE = ZoneInfo("Europe/Berlin")
+
+# A worker holds this lease while it is responsible for Method 1.  The
+# separate heartbeat in method_scanner.py renews it during slow API calls; a
+# different worker can take over after the owner disappears.
+METHOD_ENGINE_LEASE_SECONDS = 90
 
 
 def _method_budget_date(now=None):
@@ -92,6 +98,18 @@ def _migrate(conn):
         c.execute(
             "ALTER TABLE IF EXISTS method_engine_state "
             "ADD COLUMN IF NOT EXISTS started_at TEXT"
+        )
+        c.execute(
+            "ALTER TABLE IF EXISTS method_engine_state "
+            "ADD COLUMN IF NOT EXISTS operator_paused INTEGER DEFAULT 0"
+        )
+        c.execute(
+            "ALTER TABLE IF EXISTS method_engine_state "
+            "ADD COLUMN IF NOT EXISTS owner_id TEXT"
+        )
+        c.execute(
+            "ALTER TABLE IF EXISTS method_engine_state "
+            "ADD COLUMN IF NOT EXISTS lease_until REAL"
         )
         conn.commit()
         return
@@ -338,7 +356,10 @@ def init_db():
             last_heartbeat TEXT,
             current_target TEXT,
             last_error TEXT,
-            started_at TEXT
+            started_at TEXT,
+            operator_paused INTEGER DEFAULT 0,
+            owner_id TEXT,
+            lease_until REAL
         )
     ''')
     c.execute("INSERT INTO method_engine_state (id) VALUES (1) ON CONFLICT DO NOTHING")
@@ -347,8 +368,15 @@ def init_db():
     # ADD COLUMN IF NOT EXISTS. PRAGMA is not valid Postgres SQL.
     if not IS_POSTGRES:
         c.execute("PRAGMA table_info('method_engine_state')")
-        if "started_at" not in {row[1] for row in c.fetchall()}:
-            c.execute("ALTER TABLE method_engine_state ADD COLUMN started_at TEXT")
+        method_engine_columns = {row[1] for row in c.fetchall()}
+        for column, ddl in (
+            ("started_at", "TEXT"),
+            ("operator_paused", "INTEGER DEFAULT 0"),
+            ("owner_id", "TEXT"),
+            ("lease_until", "REAL"),
+        ):
+            if column not in method_engine_columns:
+                c.execute(f"ALTER TABLE method_engine_state ADD COLUMN {column} {ddl}")
 
     conn.commit()
     conn.close()
@@ -928,7 +956,8 @@ def get_method_engine_state():
 
 def update_method_engine_state(**fields):
     """Field names are caller-controlled (enabled, running, rr_pointer,
-    last_heartbeat, current_target, last_error) — not user input."""
+    last_heartbeat, current_target, last_error, started_at, operator_paused,
+    owner_id, lease_until) — not user input."""
     if not fields:
         return
     conn = _connect()
@@ -939,6 +968,122 @@ def update_method_engine_state(**fields):
         c.execute(_q(f"UPDATE method_engine_state SET {assignments} WHERE id=1"),
                   tuple(fields.values()))
         conn.commit()
+    finally:
+        conn.close()
+
+
+def claim_method_engine(owner_id, lease_seconds=METHOD_ENGINE_LEASE_SECONDS):
+    """Atomically claim the Method 1 engine for one worker instance.
+
+    Only an enabled engine can be claimed.  A live lease owned by another
+    worker blocks the update, which prevents duplicate workers from scanning
+    the same node concurrently.  Expired leases are safe to take over after a
+    crashed/restarted worker.
+    """
+    owner_id = str(owner_id or "").strip()
+    if not owner_id:
+        return False
+
+    now = time.time()
+    lease_until = now + float(lease_seconds)
+    heartbeat = datetime.utcnow().isoformat()
+    conn = _connect()
+    c = conn.cursor()
+    try:
+        c.execute("INSERT INTO method_engine_state (id) VALUES (1) ON CONFLICT DO NOTHING")
+        c.execute(_q('''
+            UPDATE method_engine_state
+            SET owner_id=?, lease_until=?, running=1, last_heartbeat=?
+            WHERE id=1
+              AND enabled=1
+              AND (
+                    owner_id IS NULL
+                    OR owner_id=?
+                    OR lease_until IS NULL
+                    OR lease_until <= ?
+              )
+        '''), (owner_id, lease_until, heartbeat, owner_id, now))
+        claimed = c.rowcount > 0
+        conn.commit()
+        return claimed
+    finally:
+        conn.close()
+
+
+def renew_method_engine_lease(owner_id, lease_seconds=METHOD_ENGINE_LEASE_SECONDS):
+    """Renew a worker's lease, but never resurrect a paused or replaced owner."""
+    owner_id = str(owner_id or "").strip()
+    if not owner_id:
+        return False
+
+    now = time.time()
+    conn = _connect()
+    c = conn.cursor()
+    try:
+        c.execute(_q('''
+            UPDATE method_engine_state
+            SET lease_until=?, running=1, last_heartbeat=?
+            WHERE id=1 AND enabled=1 AND owner_id=?
+        '''), (now + float(lease_seconds), datetime.utcnow().isoformat(), owner_id))
+        renewed = c.rowcount > 0
+        conn.commit()
+        return renewed
+    finally:
+        conn.close()
+
+
+def update_method_engine_state_if_owner(owner_id, **fields):
+    """Update engine state only while ``owner_id`` still owns the live engine.
+
+    In-flight work can finish after the dashboard pauses the engine.  This
+    conditional write stops that stale worker from changing the paused status
+    back to running or replacing the pause message.
+    """
+    owner_id = str(owner_id or "").strip()
+    if not owner_id or not fields:
+        return False
+    conn = _connect()
+    c = conn.cursor()
+    try:
+        assignments = ", ".join(f"{k}=?" for k in fields)
+        c.execute(_q(
+            f"UPDATE method_engine_state SET {assignments} "
+            "WHERE id=1 AND enabled=1 AND owner_id=? "
+            "AND (lease_until IS NULL OR lease_until > ?)"
+        ), (*fields.values(), owner_id, time.time()))
+        updated = c.rowcount > 0
+        conn.commit()
+        return updated
+    finally:
+        conn.close()
+
+
+def auto_start_method_engine():
+    """Enable the engine on boot unless an operator explicitly paused it.
+
+    The conditional update is important when two worker instances start at
+    once: a startup racing with a pause cannot undo that pause.
+    """
+    now = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
+    conn = _connect()
+    c = conn.cursor()
+    try:
+        c.execute("INSERT INTO method_engine_state (id) VALUES (1) ON CONFLICT DO NOTHING")
+        c.execute(_q('''
+            UPDATE method_engine_state
+            SET enabled=1,
+                running=0,
+                started_at=COALESCE(started_at, ?),
+                owner_id=NULL,
+                lease_until=NULL,
+                last_error=NULL
+            WHERE id=1
+              AND enabled=0
+              AND COALESCE(operator_paused, 0)=0
+        '''), (now,))
+        started = c.rowcount > 0
+        conn.commit()
+        return started
     finally:
         conn.close()
 

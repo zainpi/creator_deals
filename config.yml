@@ -145,7 +145,7 @@ seller:
 # panel in the dashboard (persisted in the method_nodes table); this section
 # only sets the engine's fixed parameters.
 method_test:
-  auto_start: true               # start the engine enabled on worker boot (runs continuously; dashboard can still pause it)
+  auto_start: true               # start on worker boot unless the dashboard has manually paused it
   marketplace: DE
   marketplaces: [DE]             # German catalog, browse nodes, links, and Keepa domain only
   credential_marketplaces: [DE, GB, FR, ES, IT] # rotate these credential pools against amazon.de
@@ -159,3 +159,4 @@ method_test:
   max_pages_per_tick: 10
   daily_budget_requests: 37440   # 43,200 pool − 5,760 continuous-scanner reserve
   tick_seconds: 24               # ceil(86,400 sec × 10 pages ÷ 37,440), start-to-start
+  engine_lease_seconds: 90       # single-worker ownership; heartbeat renews during slow calls

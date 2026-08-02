@@ -711,15 +711,26 @@ def api_method_test_control():
             # Stamp the uptime timer only on the OFF -> ON transition, so a
             # redundant 'resume' while already running doesn't reset it.
             if state.get("enabled"):
-                update_method_engine_state(enabled=1)
+                update_method_engine_state(enabled=1, operator_paused=0)
             else:
                 update_method_engine_state(
                     enabled=1,
+                    running=0,
+                    operator_paused=0,
+                    owner_id=None,
+                    lease_until=None,
                     started_at=datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S"),
                 )
         elif action in ("pause", "stop"):
-            update_method_engine_state(enabled=0, running=0, started_at=None,
-                                       current_target="Paused")
+            update_method_engine_state(
+                enabled=0,
+                running=0,
+                operator_paused=1,
+                owner_id=None,
+                lease_until=None,
+                started_at=None,
+                current_target="Paused",
+            )
         else:
             return jsonify({"success": False, "error": "action must be 'start'/'resume' or 'pause'/'stop'"}), 400
         return jsonify({"success": True, "state": get_method_engine_state()})
