@@ -771,6 +771,7 @@ async function runCatTest() {
             browse_node_id: document.getElementById('cat_browse_node').value,
             sort_by:        document.getElementById('cat_sort_by').value,
             min_saving:     parseInt(document.getElementById('cat_min_saving').value || '0'),
+            min_rating:     parseInt(document.getElementById('cat_min_rating').value || '0'),
             min_price:      parseFloat(document.getElementById('cat_min_price').value || '0'),
             max_price:      parseFloat(document.getElementById('cat_max_price').value || '450'),
             item_count:     parseInt(document.getElementById('cat_item_count').value || '10'),

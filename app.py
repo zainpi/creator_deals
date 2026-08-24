@@ -446,6 +446,9 @@ def _run_diagnostic(cs, params):
                         if params.get("browse_node_id") else None,
         sort_by=sort_by,
         min_saving_percent=int(params.get("min_saving") or 0),
+        min_reviews_rating=(params.get("min_reviews_rating")
+                            if params.get("min_reviews_rating") is not None
+                            else params.get("min_rating", 0)),
         min_price=float(params.get("min_price") or 0),
         max_price=float(params.get("max_price") or 450),
         item_page=int(params.get("item_page") or 1),

@@ -283,6 +283,7 @@ class CreatorsSearch:
         min_price: float = 0.0,
         item_count: int | None = None,
         delivery_flags: list | None = None,
+        min_reviews_rating: int | float = 0,
     ) -> dict:
         """
         One canonical camelCase payload.  No more 5-6 variants.
@@ -344,6 +345,14 @@ class CreatorsSearch:
         # behaviour is unchanged.
         if min_price and float(min_price) > 0:
             payload["minPrice"] = int(float(min_price) * 100)  # cents
+        # Minimum customer-review rating. The Creators API accepts whole-star
+        # values from 1 through 4; 0 means no rating filter.
+        try:
+            _mrr = int(float(min_reviews_rating))
+        except (TypeError, ValueError):
+            _mrr = 0
+        if 1 <= _mrr < 5:
+            payload["minReviewsRating"] = _mrr
         # How many items per page (API max is 10). Only sent when provided.
         if item_count:
             payload["itemCount"] = max(1, min(int(item_count), 10))
@@ -817,6 +826,7 @@ class CreatorsSearch:
         sort_by: str = "Featured",
         min_saving_percent: int = 0,
         min_price: float = 0.0,
+        min_reviews_rating: int | float = 0,
         max_price: float = 450.0,
         condition: str = "New",
         availability: str = "Available",
@@ -884,6 +894,7 @@ class CreatorsSearch:
                 min_saving_percent=server_min_saving, max_price=float(max_price or 0),
                 partner_tag=partner_tag, keywords=keywords or "",
                 browse_node_id=browse_node_id, min_price=float(min_price or 0),
+                min_reviews_rating=min_reviews_rating,
                 item_count=item_count, delivery_flags=delivery_flags,
             )
             result["error"] = f"Auth error: {e}"
@@ -915,7 +926,8 @@ class CreatorsSearch:
                 min_saving_percent=server_min_saving,
                 max_price=float(max_price or 0), partner_tag=partner_tag,
                 keywords=keywords or "", browse_node_id=browse_node_id,
-                min_price=float(min_price or 0), item_count=item_count,
+                min_price=float(min_price or 0), min_reviews_rating=min_reviews_rating,
+                item_count=item_count,
                 delivery_flags=delivery_flags,
             )
             last = {"status": None, "endpoint": None, "raw": None,
