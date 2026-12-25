@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex,nofollow">
+    <title>PulseDeals Admin</title>
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/static/admin.css?v=30">
+</head>
+<body class="admin-body">
+
+<div class="container">
+    <header>
+        <p class="admin-kicker"><a href="/">← Back to PulseDeals</a></p>
+        <h1>PulseDeals Admin</h1>
+        <p>Scanner controls, manual searches, and diagnostic tools. The public site stays on the homepage.</p>
+    </header>
+
+    <div id="tab-search">
+
+    <!-- Search panel -->
+    <div class="control-panel">
+        <div class="search-row">
+            <div class="filter-group search-keywords">
+                <label>Keywords</label>
+                <input id="amazon_keywords" type="text" placeholder="e.g. gaming laptop, headphones">
+            </div>
+            <div class="filter-group search-narrow">
+                <label>Pages per market</label>
+                <input id="pages_to_search" type="number" value="1" min="1" max="20">
+            </div>
+            <div class="filter-group">
+                <label title="How Amazon's Creators API orders results">Sort By (Creators API)</label>
+                <select id="sort_by">
+                    <option value="Featured">Featured</option>
+                    <option value="Price:LowToHigh">Price: Low → High</option>
+                    <option value="Price:HighToLow">Price: High → Low</option>
+                    <option value="AvgCustomerReviews">Avg. Customer Reviews</option>
+                    <option value="NewestArrivals">Newest Arrivals</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="search-row search-row-bottom">
+            <div class="filter-group">
+                <label>Marketplace</label>
+                <div class="marketplace-checks">
+                    <label><input type="checkbox" name="marketplace" value="DE" checked> 🇩🇪 DE</label>
+                </div>
+            </div>
+            <div class="filter-group">
+                <label title="Enable price-history validation and AI scoring for results">Enrichment</label>
+                <div class="marketplace-checks">
+                    <label title="Validate deals against Keepa price history"><input type="checkbox" id="use_keepa" checked> Use Keepa</label>
+                    <label title="Score deals with AI (also gates Discord posting)"><input type="checkbox" id="use_ai" checked> Use AI</label>
+                </div>
+            </div>
+            <div class="search-actions">
+                <button class="btn btn-secondary" onclick="savePreferences()">💾 Save</button>
+                <button class="btn btn-start" id="search-btn" onclick="toggleAutoSearch()">▶ Start</button>
+                <button class="btn btn-reset" onclick="clearProducts()">🗑 Clear</button>
+            </div>
+        </div>
+
+        <div id="search-status" class="search-status"></div>
+    </div>
+
+    <!-- Stats -->
+    <div class="stats-grid">
+        <div class="stat-card">
+            <div class="stat-label">My Discoveries</div>
+            <div class="stat-value" id="total_discovered">0</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">Posted to Discord</div>
+            <div class="stat-value" id="total_posted">0</div>
+        </div>
+        <div class="stat-card" title="Total Amazon Creators API requests sent this session">
+            <div class="stat-label">API Calls</div>
+            <div class="stat-value" id="api_calls">0</div>
+        </div>
+    </div>
+
+    <!-- Filters applied to discoveries -->
+    <div class="filters-section">
+        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;">
+            <h2 style="margin:0;">🔎 Filters</h2>
+            <label class="toggle-label">
+                <input type="checkbox" id="use_filters" checked onchange="updateView()">
+                <span>Apply to discoveries</span>
+            </label>
+        </div>
+        <div class="filter-row">
+            <div class="filter-group">
+                <label>Min Discount %</label>
+                <input id="f_min_saving" type="number" value="0" min="0" max="100">
+            </div>
+            <div class="filter-group">
+                <label>Min AI Score</label>
+                <input id="f_min_ai_score" type="number" value="0" min="0" max="100" step="1">
+            </div>
+            <div class="filter-group">
+                <label>Min Seller Rating %</label>
+                <input id="f_min_seller_rating" type="number" value="0" min="0" max="100">
+            </div>
+            <div class="filter-group">
+                <label>Min Price (€/£)</label>
+                <input id="f_min_price" type="number" value="0" min="0">
+            </div>
+            <div class="filter-group">
+                <label>Max Price (€/£)</label>
+                <input id="f_max_price" type="number" value="0" min="0">
+            </div>
+        </div>
+    </div>
+
+    <!-- Test Scanner -->
+    <div class="test-section">
+        <h2 style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;user-select:none;" onclick="toggleTestPanel()" title="Click to toggle test scanner">
+            <span>🧪 Test Scanner (Multi-Page)</span>
+            <span id="test-toggle-indicator" style="font-size:0.8em;transition:transform 0.2s;">▾</span>
+        </h2>
+        <div id="test-controls" class="test-controls" style="display:none;">
+            <div class="test-controls-header">
+                <h3>Pagination &amp; Filters</h3>
+            </div>
+            <div class="test-filter-row">
+                <div class="filter-group">
+                    <label>Start Page</label>
+                    <input id="test_page_start" type="number" value="1" min="1" max="100">
+                </div>
+                <div class="filter-group">
+                    <label>End Page</label>
+                    <input id="test_page_end" type="number" value="3" min="1" max="100">
+                </div>
+                <div class="filter-group">
+                    <label>Marketplace</label>
+                    <select id="test_marketplace">
+                        <option value="DE">🇩🇪 Germany</option>
+                    </select>
+                </div>
+                <div class="filter-group">
+                    <label>Keywords</label>
+                    <input id="test_keywords" type="text" placeholder="e.g. headphones">
+                </div>
+            </div>
+            <div class="test-filter-row">
+                <div class="filter-group">
+                    <label>Min Saving %</label>
+                    <input id="test_min_saving" type="number" value="50" min="0" max="100">
+                </div>
+                <div class="filter-group">
+                    <label>Max Price (€)</label>
+                    <input id="test_max_price" type="number" value="450" min="0">
+                </div>
+                <div class="filter-group">
+                    <label>Min Keepa Drop %</label>
+                    <input id="test_min_drop" type="number" value="35" min="0" max="100">
+                </div>
+                <div class="filter-group">
+                    <label>Min Rating</label>
+                    <input id="test_min_rating" type="number" value="4.0" min="1" max="5" step="0.1">
+                </div>
+            </div>
+            <div class="test-filter-row">
+                <div class="filter-group">
+                    <label>Min Review Count</label>
+                    <input id="test_min_reviews" type="number" value="10" min="0">
+                </div>
+                <div class="filter-group">
+                    <label>Min AI Score</label>
+                    <input id="test_min_ai_score" type="number" value="50" min="0" max="100" step="1">
+                </div>
+                <div class="filter-group checkbox">
+                    <input id="test_ai_enabled" type="checkbox" checked>
+                    <label for="test_ai_enabled">Use AI</label>
+                </div>
+                <div class="filter-group checkbox">
+                    <input id="test_use_keepa" type="checkbox" checked>
+                    <label for="test_use_keepa">Use Keepa</label>
+                </div>
+                <button class="btn btn-test" onclick="runTest()">🔍 Test Scan</button>
+            </div>
+        </div>
+        <div id="test-results" class="test-results" style="display:none;">
+            <h3>Test Results</h3>
+            <div id="test-stats" class="test-stats">
+                <div class="test-stat"><label>Items Found:</label> <span id="test_found">0</span></div>
+                <div class="test-stat"><label>Keepa Passed:</label> <span id="test_keepa">0</span></div>
+                <div class="test-stat"><label>AI Passed:</label> <span id="test_ai">0</span></div>
+                <div class="test-stat"><label>Pages:</label> <span id="test_pages">0</span></div>
+                <div class="test-stat"><label>Time:</label> <span id="test_time">0s</span></div>
+            </div>
+            <div id="test-errors" class="test-errors" style="display:none;">
+                <h4>Errors</h4>
+                <ul id="test-error-list"></ul>
+            </div>
+            <div id="test-items" class="products-grid"></div>
+        </div>
+    </div>
+
+    <!-- ============ CATEGORY ID TEST (RAW JSON) ============ -->
+    <div class="test-section" id="cat-test-section">
+        <h2 style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;user-select:none;" onclick="toggleCatPanel()" title="Raw Creators API test by category ID — full JSON in/out, no Keepa/AI">
+            <span>🗂️ Category ID Test (Raw JSON)</span>
+            <span id="cat-toggle-indicator" style="font-size:0.8em;">▾</span>
+        </h2>
+        <div id="cat-controls" class="test-controls" style="display:none;">
+            <div class="test-controls-header">
+                <h3>Single category — flexible inputs, raw API response</h3>
+                <p style="margin:4px 0 0;color:#9aa;font-size:0.85em;">Every field is optional and editable. Nothing is hard-coded. Leave keywords empty to search by browse node only.</p>
+            </div>
+
+            <!-- Pick a category to autofill the editable search controls. -->
+            <div class="test-filter-row">
+                <div class="filter-group" style="flex:2;">
+                    <label title="Autofills Search Index below from the 26-category table">Pick a Category</label>
+                    <select id="cat_top_category" onchange="applyTopCategory()">
+                        <option value="">— choose a category —</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="test-filter-row">
+                <div class="filter-group">
+                    <label>Marketplace</label>
+                    <select id="cat_marketplace">
+                        <option value="DE">🇩🇪 Germany</option>
+                    </select>
+                </div>
+                <div class="filter-group">
+                    <label>Search Index</label>
+                    <input id="cat_search_index" type="text" value="Appliances" placeholder="e.g. Appliances, Computers, All">
+                </div>
+                <div class="filter-group">
+                    <label>Keywords (optional)</label>
+                    <input id="cat_keywords" type="text" placeholder="e.g. Backöfen">
+                </div>
+                <div class="filter-group">
+                    <label>Browse Node ID</label>
+                    <input id="cat_browse_node" type="text" placeholder="e.g. 13528203031">
+                </div>
+            </div>
+
+            <div class="test-filter-row">
+                <div class="filter-group">
+                    <label title="All 6 Creators API sort options">Sort By</label>
+                    <select id="cat_sort_by">
+                        <option value="Featured">Featured</option>
+                        <option value="Price:LowToHigh">Price: Low → High</option>
+                        <option value="Price:HighToLow">Price: High → Low</option>
+                        <option value="AvgCustomerReviews">Avg. Customer Reviews</option>
+                        <option value="NewestArrivals">Newest Arrivals</option>
+                        <option value="Relevance">Relevance</option>
+                    </select>
+                </div>
+                <div class="filter-group">
+                    <label>Min Saving %</label>
+                    <input id="cat_min_saving" type="number" value="50" min="0" max="100">
+                </div>
+                <div class="filter-group">
+                    <label title="Filters by Amazon customer review rating; the Creators API accepts whole-star values 1–4">Min Rating</label>
+                    <input id="cat_min_rating" type="number" value="0" min="0" max="4" step="1" title="0 = any rating; Amazon accepts whole-star values 1–4">
+                </div>
+                <div class="filter-group">
+                    <label>Min Price (€/£)</label>
+                    <input id="cat_min_price" type="number" value="0" min="0">
+                </div>
+                <div class="filter-group">
+                    <label>Max Price (€/£)</label>
+                    <input id="cat_max_price" type="number" value="450" min="0">
+                </div>
+            </div>
+
+            <div class="test-filter-row">
+                <div class="filter-group">
+                    <label>Pages</label>
+                    <input id="cat_item_page" type="text" value="All 1–10 (auto)" disabled title="Every run scans all 10 pages and de-duplicates by ASIN">
+                </div>
+                <div class="filter-group">
+                    <label>Item Count (≤10)</label>
+                    <input id="cat_item_count" type="number" value="10" min="1" max="10">
+                </div>
+                <div class="filter-group" style="align-self:flex-end;">
+                    <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"
+                           title="When on, the Min Saving % is measured against the Keepa 90-day average price (KeepaBot method). When off, listings Amazon returns with no discount data are kept instead of dropped (option 3).">
+                        <input id="cat_use_keepa" type="checkbox" style="width:auto;margin:0;">
+                        📊 Use Keepa 90-day avg
+                    </label>
+                </div>
+                <div class="filter-group" style="align-self:flex-end;">
+                    <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"
+                           title="When on, sends deliveryFlags:[FulfilledByAmazon] so only items with at least one FBA (Fulfilled by Amazon) offer are returned.">
+                        <input id="cat_use_fba" type="checkbox" style="width:auto;margin:0;">
+                        📦 FBA only
+                    </label>
+                </div>
+                <div class="filter-group" style="align-self:flex-end;">
+                    <button class="btn btn-test" onclick="runCatTest()">🔍 Run Raw Search</button>
+                </div>
+            </div>
+
+            <!-- Preset loader from the category table -->
+            <div class="test-filter-row" style="align-items:flex-end;">
+                <div class="filter-group" style="flex:1;">
+                    <label>Load preset from category table</label>
+                    <select id="cat_preset" onchange="loadCatPreset()">
+                        <option value="">— pick a category to autofill —</option>
+                    </select>
+                </div>
+            </div>
+
+            <div id="cat-results" style="display:none;margin-top:16px;">
+                <div style="display:flex;justify-content:flex-end;margin-bottom:8px;">
+                    <button id="cat-download-csv" onclick="downloadCatCsv()" disabled
+                            class="btn" style="font-size:0.85em;">💾 Download CSV</button>
+                </div>
+                <div class="test-stats" id="cat-summary"></div>
+                <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:12px;">
+                    <div style="flex:1;min-width:320px;">
+                        <h4 style="margin:0 0 6px;">📤 Request JSON</h4>
+                        <pre class="json-box" id="cat-request-json"></pre>
+                    </div>
+                    <div style="flex:1;min-width:320px;">
+                        <h4 style="margin:0 0 6px;">📥 Response JSON</h4>
+                        <pre class="json-box" id="cat-response-json"></pre>
+                    </div>
+                </div>
+                <div id="cat-items" class="products-grid" style="margin-top:12px;"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ============ BATCH: ALL CATEGORIES ============ -->
+    <div class="test-section" id="batch-test-section">
+        <h2 style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;user-select:none;" onclick="toggleBatchPanel()" title="Run every category from the table with one min/max/sort and compare results">
+            <span>🧮 Batch: All Categories</span>
+            <span id="batch-toggle-indicator" style="font-size:0.8em;">▾</span>
+        </h2>
+        <div id="batch-controls" class="test-controls" style="display:none;">
+            <div class="test-controls-header">
+                <h3>Run the whole category table with one price band &amp; sort</h3>
+                <p style="margin:4px 0 0;color:#9aa;font-size:0.85em;">Each row keeps its own Min Saving % from the table unless you override it below. One API call per selected category.</p>
+            </div>
+            <div class="test-filter-row">
+                <div class="filter-group">
+                    <label>Marketplace</label>
+                    <select id="batch_marketplace">
+                        <option value="DE">🇩🇪 Germany</option>
+                    </select>
+                </div>
+                <div class="filter-group">
+                    <label>Sort By</label>
+                    <select id="batch_sort_by">
+                        <option value="Featured">Featured</option>
+                        <option value="Price:LowToHigh">Price: Low → High</option>
+                        <option value="Price:HighToLow">Price: High → Low</option>
+                        <option value="AvgCustomerReviews">Avg. Customer Reviews</option>
+                        <option value="NewestArrivals">Newest Arrivals</option>
+                        <option value="Relevance">Relevance</option>
+                    </select>
+                </div>
+                <div class="filter-group">
+                    <label>Min Price (€/£)</label>
+                    <input id="batch_min_price" type="number" value="0" min="0">
+                </div>
+                <div class="filter-group">
+                    <label>Max Price (€/£)</label>
+                    <input id="batch_max_price" type="number" value="450" min="0">
+                </div>
+            </div>
+            <div class="test-filter-row">
+                <div class="filter-group">
+                    <label>Pages</label>
+                    <input id="batch_item_page" type="text" value="All 1–10 (auto)" disabled title="Each category scans all 10 pages">
+                </div>
+                <div class="filter-group">
+                    <label>Item Count</label>
+                    <input id="batch_item_count" type="number" value="10" min="1" max="10">
+                </div>
+                <div class="filter-group">
+                    <label title="Leave blank to use each category's own Min Saving % from the table">Override Min Saving % (optional)</label>
+                    <input id="batch_min_saving" type="number" placeholder="table default" min="0" max="100">
+                </div>
+                <div class="filter-group checkbox">
+                    <input id="batch_only_computers" type="checkbox">
+                    <label for="batch_only_computers">Only run a subset (first 10)</label>
+                </div>
+            </div>
+            <div class="test-filter-row" style="align-items:flex-end;">
+                <button class="btn btn-test" onclick="runBatchTest()">▶ Run Batch</button>
+                <span id="batch-progress" style="margin-left:12px;color:#9aa;"></span>
+            </div>
+            <div id="batch-results" style="display:none;margin-top:16px;">
+                <div class="test-stats" id="batch-summary"></div>
+                <div style="overflow-x:auto;margin-top:12px;">
+                    <table class="batch-table" id="batch-table">
+                        <thead>
+                            <tr>
+                                <th>#</th><th>Index</th><th>Keywords</th><th>Browse Node</th>
+                                <th>Min%</th><th>Found</th><th>Status</th><th>ms</th><th>JSON</th>
+                            </tr>
+                        </thead>
+                        <tbody id="batch-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ============ LIVE CATEGORY SCANNER ============ -->
+    <div class="test-section" id="method-test-section">
+        <h2 style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;user-select:none;" onclick="toggleMethodPanel()" title="Pick categories to scan continuously by their subcategory browse nodes">
+            <span>🔁 Live Category Scanner</span>
+            <span id="method-toggle-indicator" style="font-size:0.8em;">▾</span>
+        </h2>
+        <div id="method-controls" class="test-controls" style="display:none;">
+            <div class="test-controls-header">
+                <h3>Pick a Category → runs continuously in the background worker</h3>
+                <p style="margin:4px 0 0;color:#9aa;font-size:0.85em;">
+                    Searches each category's subcategory browse nodes. It sweeps €0→€450 in ~100-ASIN batches, skips cached/unchanged ASINs before
+                    spending a Keepa call, keep only items ≥25% below their Keepa 90-day average, AI-score the
+                    rest 0–100 (post if ≥50), and post survivors to Discord.
+                </p>
+            </div>
+
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin:12px 0;">
+                <div id="method-engine-status" class="search-status" style="flex:1;min-width:260px;margin:0;">Loading engine status…</div>
+                <div id="method-engine-uptime" class="search-status" style="margin:0;white-space:nowrap;" title="How long the A/B engine has been running since last start">⏱ —</div>
+                <button class="btn btn-secondary" id="method-engine-toggle" onclick="toggleMethodEngine()">▶ Start</button>
+            </div>
+
+            <div class="stats-grid" id="method-budget-summary" style="margin-bottom:12px;">
+                <div class="stat-card"><div class="stat-label">Calls Today</div><div class="stat-value" id="method_calls_today">0</div></div>
+                <div class="stat-card"><div class="stat-label">Daily Budget</div><div class="stat-value" id="method_daily_budget">37440</div></div>
+                <div class="stat-card"><div class="stat-label">% Used</div><div class="stat-value" id="method_pct_used">0%</div></div>
+                <div class="stat-card" title="Daily request budget divided equally across enabled categories. This is an allocation estimate, not remaining budget or actual usage."><div class="stat-label">Budget per Enabled Category</div><div class="stat-value" id="method_theoretical">0</div></div>
+            </div>
+
+            <div class="test-filter-row" style="margin:12px 0;">
+                <div class="filter-group">
+                    <label title="Nodes are seeded per-marketplace — switch here to view/toggle GB, FR, or ES categories independently of DE">Marketplace</label>
+                    <select id="method_marketplace" onchange="loadMethodCategories()">
+                        <option value="DE">🇩🇪 Germany</option>
+                    </select>
+                </div>
+            </div>
+
+            <h4 style="margin:16px 0 8px;">Categories</h4>
+            <div style="overflow-x:auto;">
+                <table class="batch-table" id="method-categories-table">
+                    <thead>
+                        <tr><th>Category</th><th>Subcategory browse nodes</th></tr>
+                    </thead>
+                    <tbody id="method-categories-tbody">
+                        <tr><td colspan="2">Loading…</td></tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <h4 style="margin:20px 0 8px;">Items</h4>
+            <div class="method-results-grid method-results-grid-single" aria-live="polite">
+                <section class="method-results-column">
+                    <h5>Scanner Items <span id="method1-count" class="method-count">0</span></h5>
+                    <div id="method1-items" class="method-item-list"><p class="method-empty">No items yet.</p></div>
+                </section>
+            </div>
+        </div>
+    </div>
+
+    <!-- Results -->
+    <div class="products-section">
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+            <h2>📊 My Discoveries</h2>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <input id="filter-input" type="text" placeholder="Filter by title, ASIN…" oninput="filterProducts()" style="padding:7px 10px;border-radius:4px;border:1px solid #667eea;background:#1a1a2e;color:#fff;width:180px;">
+                <select id="sort-by" onchange="sortProducts()" style="padding:8px 12px; border-radius:4px; border:1px solid #667eea; background:#1a1a2e; color:#fff; cursor:pointer;">
+                    <option value="recent">Newest First</option>
+                    <option value="savings-high">Highest Savings %</option>
+                    <option value="savings-low">Lowest Savings %</option>
+                    <option value="price-low">Lowest Price</option>
+                    <option value="price-high">Highest Price</option>
+                    <option value="ai-score">AI Score</option>
+                    <option value="keepa-drop">Keepa Drop</option>
+                </select>
+            </div>
+        </div>
+        <div id="products" class="products-grid">
+            <p class="loading">Run a search to see your results here.</p>
+        </div>
+    </div>
+
+    </div><!-- /tab-search -->
+
+    <!-- ============ LIVE FEED (inline) ============ -->
+    <!-- <div id="tab-feed"> -->
+    <div id="tab-feed" style="display:none;">
+        <div class="control-panel">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+                <div>
+                    <h2 style="margin:0 0 4px;">📡 Live Discovery Feed</h2>
+                    <p style="margin:0; color:#9aa;">Background scanner — validates discounts against Keepa 90-day average and posts new finds here.</p>
+                </div>
+                <button class="btn btn-secondary" id="scanner-toggle" onclick="toggleScanner()">⏸ Pause</button>
+            </div>
+            <div id="scanner-status" class="search-status" style="margin-top:12px;">Loading scanner status…</div>
+            <div class="stats-grid" style="margin-top:12px;">
+                <div class="stat-card"><div class="stat-label">Feed Size</div><div class="stat-value" id="feed_total">0</div></div>
+                <div class="stat-card"><div class="stat-label">Scanned</div><div class="stat-value" id="feed_scanned">0</div></div>
+                <div class="stat-card"><div class="stat-label">Kept</div><div class="stat-value" id="feed_kept">0</div></div>
+                <div class="stat-card" title="Posted to Discord"><div class="stat-label">Posted</div><div class="stat-value" id="feed_posted">0</div></div>
+            </div>
+        </div>
+        <div class="products-section">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+                <h2>🌍 Global Discoveries</h2>
+                <input id="feed-filter-input" type="text" placeholder="Filter by title, ASIN, category…" oninput="filterFeed()" style="padding:7px 10px;border-radius:4px;border:1px solid #667eea;background:#1a1a2e;color:#fff;width:220px;">
+            </div>
+            <div id="feed-products" class="products-grid">
+                <p class="loading">Waiting for the scanner to find deals…</p>
+            </div>
+        </div>
+    </div><!-- /tab-feed -->
+
+</div>
+
+<script src="/static/app.js?v=30"></script>
+
+</body>
+</html>

@@ -1,8 +1,8 @@
-# Amazon Creators Deal Finder
+# PulseDeals
 
 **Status**: Standalone, ready for integration
 
-A private web-based deal discovery platform using Amazon Creators API, Keepa validation, AI scoring, and Discord alerts.
+PulseDeals is an Amazon deal discovery and price-drop tracker by runsIT. The public site lives at `/`, and scanner / diagnostic tools live at `/admin`. The backend still uses the Amazon Creators API, Keepa validation, AI scoring, and Discord alerts.
 
 ## Quick Start
 
@@ -12,7 +12,7 @@ pip install -r requirements.txt
 python app.py
 ```
 
-Visit `http://localhost:5000`
+Visit `http://localhost:8888` for the public deal feed, or `http://localhost:8888/admin` for scanner tools.
 
 ## Architecture
 
@@ -61,9 +61,12 @@ creators_deal_finder/
 ├── database.py            # SQLite persistence
 ├── testing_stats.py       # Statistics tracking
 ├── config.yml             # Configuration
-├── templates/index.html   # Dashboard
-├── static/app.js          # Frontend logic
-├── static/style.css       # Styling
+├── templates/index.html   # Public PulseDeals feed
+├── templates/admin.html   # Admin / scanner console
+├── static/public.js       # Public feed UI
+├── static/app.js          # Admin frontend logic
+├── static/style.css       # Public styling
+├── static/admin.css       # Admin styling
 └── data/                  # Database storage
 ```
 
@@ -98,11 +101,12 @@ discord:
 
 ## API Endpoints
 
+- `GET /` — Public PulseDeals feed
+- `GET /admin` — Admin / scanner console
+- `GET /api/public/deals` — Paginated public deal feed
 - `GET /api/stats` — Discovery statistics
 - `GET /api/products` — Recent discoveries
-- `POST /api/start` — Start scanner
-- `POST /api/stop` — Stop scanner
-- `POST /api/reset` — Reset stats
+- `GET /api/feed` — Shared scanner feed
 - `GET|POST /api/config` — Get/update config
 
 ## Key Features

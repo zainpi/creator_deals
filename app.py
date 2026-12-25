@@ -45,6 +45,11 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/admin")
+def admin():
+    return render_template("admin.html")
+
+
 # ==================== Per-user products & stats ====================
 
 @app.route("/api/products")
@@ -827,6 +832,253 @@ def api_method_test_status():
     })
 
 
+# ==================== Public deal feed ====================
+#
+# Shopper-facing homepage reads this merged, paginated view of the existing
+# global + category-scanner feeds. Existing /api/feed and /api/method_test/items
+# routes stay unchanged for the admin console.
+
+_PUBLIC_CATEGORY_LABELS = {
+    "Appliances": "Appliances",
+    "Automotive": "Automotive",
+    "Baby": "Baby",
+    "Beauty": "Beauty",
+    "Computers": "Computers",
+    "Electronics": "Electronics",
+    "Fashion": "Fashion",
+    "GardenAndOutdoor": "Garden",
+    "GroceryAndGourmetFood": "Grocery",
+    "HealthPersonalCare": "Health & beauty",
+    "HomeAndKitchen": "Home & kitchen",
+    "Industrial": "Industrial",
+    "Jewelry": "Jewelry",
+    "Lighting": "Lighting",
+    "Luggage": "Luggage",
+    "LuxuryBeauty": "Luxury beauty",
+    "MusicalInstruments": "Music",
+    "OfficeProducts": "Office",
+    "PetSupplies": "Pet supplies",
+    "Photo": "Camera & photo",
+    "Shoes": "Shoes",
+    "SportsAndOutdoors": "Sports & outdoors",
+    "ToolsAndHomeImprovement": "DIY & tools",
+    "ToysAndGames": "Toys & games",
+    "VideoGames": "Video games",
+    "Watches": "Watches",
+}
+
+
+def _public_category_labels():
+    labels = dict(_PUBLIC_CATEGORY_LABELS)
+    for row in _load_topcategories():
+        key = row.get("searchIndex")
+        if key and key not in labels:
+            labels[key] = row.get("displayName") or key
+    return labels
+
+
+def _as_float(value):
+    if value is None or value == "":
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number:  # NaN
+        return None
+    return number
+
+
+def _deal_drop_percent(product):
+    for key in ("keepa_drop_percent", "savings_percent", "discount_pct"):
+        value = _as_float(product.get(key))
+        if value is not None:
+            return value
+    current = _as_float(product.get("current_price"))
+    average = _as_float(product.get("keepa_avg_90"))
+    if current is not None and average and average > current:
+        return round((average - current) / average * 100, 2)
+    return 0.0
+
+
+def _deal_was_price(product):
+    average = _as_float(product.get("keepa_avg_90"))
+    if average is not None:
+        return average
+    current = _as_float(product.get("current_price"))
+    savings = _as_float(product.get("savings_percent"))
+    if current is not None and savings is not None and 0 < savings < 100:
+        was = current / (1 - savings / 100)
+        if was == was:
+            return round(was, 2)
+    return None
+
+
+def _deal_category_key(product):
+    search_category = (product.get("search_category") or "").strip()
+    if search_category:
+        return search_category
+    category = (product.get("category") or "").strip()
+    if category.endswith(" (Method 1)"):
+        category = category[: -len(" (Method 1)")].strip()
+    if category and category.lower() != "unknown":
+        return category
+    return ""
+
+
+def _deal_sort_stamp(product):
+    return str(product.get("last_seen") or product.get("first_seen") or "")
+
+
+def _merged_public_deals():
+    merged = {}
+    for user_id in (GLOBAL_FEED_USER_ID, METHOD_FEED_USER_IDS[1]):
+        for product in get_products_for_user(user_id):
+            asin = product.get("asin")
+            if not asin:
+                continue
+            previous = merged.get(asin)
+            if previous is None:
+                merged[asin] = product
+                continue
+            prev_drop = _deal_drop_percent(previous)
+            next_drop = _deal_drop_percent(product)
+            if next_drop > prev_drop + 0.05:
+                merged[asin] = product
+            elif abs(next_drop - prev_drop) <= 0.05 and _deal_sort_stamp(product) > _deal_sort_stamp(previous):
+                merged[asin] = product
+    return list(merged.values())
+
+
+def _serialize_public_deal(product):
+    labels = _public_category_labels()
+    category_key = _deal_category_key(product)
+    drop = _deal_drop_percent(product)
+    was_price = _deal_was_price(product)
+    score = _as_float(product.get("overall_score"))
+    if score is None:
+        score = _as_float(product.get("ai_score"))
+    marketplace = (product.get("marketplace") or "DE").upper()
+    tld = {"DE": "de", "GB": "co.uk", "UK": "co.uk", "FR": "fr", "IT": "it", "ES": "es"}.get(marketplace, "de")
+    asin = product.get("asin") or ""
+    image = product.get("image") or ""
+    if image:
+        image = image.replace("._SL160_.", "._SL500_.")
+    return {
+        "asin": asin,
+        "title": product.get("title") or "Amazon deal",
+        "image": image,
+        "marketplace": marketplace,
+        "current_price": _as_float(product.get("current_price")),
+        "was_price": was_price,
+        "drop_percent": round(drop, 1) if drop else 0,
+        "keepa_avg_90": _as_float(product.get("keepa_avg_90")),
+        "savings_percent": _as_float(product.get("savings_percent")),
+        "score": round(score) if score is not None else None,
+        "category": category_key,
+        "category_label": labels.get(category_key) or category_key or "Amazon",
+        "seller_name": product.get("seller_name"),
+        "seller_rating": _as_float(product.get("seller_rating")),
+        "last_seen": product.get("last_seen"),
+        "url": f"https://www.amazon.{tld}/dp/{asin}",
+    }
+
+
+@app.route("/api/public/deals")
+def api_public_deals():
+    """Paginated shopper feed built from the existing discovery tables."""
+    query = (request.args.get("q") or "").strip().lower()
+    category = (request.args.get("category") or "").strip()
+    sort = (request.args.get("sort") or "drop").strip()
+    try:
+        min_drop = float(request.args.get("min_drop") or 0)
+    except (TypeError, ValueError):
+        min_drop = 0
+    try:
+        page = max(1, int(request.args.get("page") or 1))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        per_page = int(request.args.get("per_page") or 24)
+    except (TypeError, ValueError):
+        per_page = 24
+    per_page = max(1, min(per_page, 48))
+
+    deals = _merged_public_deals()
+    labels = _public_category_labels()
+
+    category_counts = {}
+    for product in deals:
+        key = _deal_category_key(product)
+        if key:
+            category_counts[key] = category_counts.get(key, 0) + 1
+
+    filtered = []
+    for product in deals:
+        drop = _deal_drop_percent(product)
+        if min_drop > 0 and drop < min_drop:
+            continue
+        key = _deal_category_key(product)
+        if category and key != category:
+            continue
+        if query:
+            haystack = " ".join([
+                str(product.get("title") or ""),
+                str(product.get("asin") or ""),
+                str(product.get("seller_name") or ""),
+                str(product.get("category") or ""),
+                str(product.get("search_category") or ""),
+                labels.get(key, ""),
+            ]).lower()
+            if query not in haystack:
+                continue
+        filtered.append(product)
+
+    if sort == "drop":
+        filtered.sort(key=lambda p: (_deal_drop_percent(p), _deal_sort_stamp(p)), reverse=True)
+    elif sort == "price_asc":
+        filtered.sort(key=lambda p: (_as_float(p.get("current_price")) is None, _as_float(p.get("current_price")) or 0))
+    elif sort == "price_desc":
+        filtered.sort(key=lambda p: _as_float(p.get("current_price")) or 0, reverse=True)
+    elif sort == "score":
+        filtered.sort(key=lambda p: (_as_float(p.get("overall_score")) or _as_float(p.get("ai_score")) or 0, _deal_drop_percent(p)), reverse=True)
+    else:
+        filtered.sort(key=_deal_sort_stamp, reverse=True)
+
+    total = len(filtered)
+    pages = max(1, (total + per_page - 1) // per_page) if total else 1
+    page = min(page, pages)
+    start = (page - 1) * per_page
+    page_items = filtered[start:start + per_page]
+
+    drops = [_deal_drop_percent(p) for p in deals]
+    stamps = [_deal_sort_stamp(p) for p in deals if _deal_sort_stamp(p)]
+    categories = [
+        {
+            "id": key,
+            "label": labels.get(key) or key,
+            "count": count,
+        }
+        for key, count in sorted(category_counts.items(), key=lambda item: (-item[1], item[0]))
+    ]
+
+    return jsonify({
+        "deals": [_serialize_public_deal(p) for p in page_items],
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "pages": pages,
+        "stats": {
+            "total_deals": len(deals),
+            "matching": total,
+            "best_drop": round(max(drops), 1) if drops else 0,
+            "avg_drop": round(sum(drops) / len(drops), 1) if drops else 0,
+            "updated_at": max(stamps) if stamps else None,
+        },
+        "categories": categories,
+    })
+
+
 # ==================== Admin endpoints ====================
 
 @app.route("/api/config", methods=["GET"])
@@ -858,6 +1110,6 @@ if __name__ == "__main__":
     except Exception as e:
         logger.error(f"[APP] Database init error: {e}")
 
-    logger.info("[APP] Starting Creators Deal Finder")
+    logger.info("[APP] Starting PulseDeals")
     port = int(os.environ.get("PORT", 8888))
     app.run(host="0.0.0.0", port=port, debug=False)
