@@ -1,3 +1,4 @@
+import hmac
 import logging
 import os
 import threading
@@ -36,6 +37,39 @@ try:
     logger.info("[APP] Database initialized")
 except Exception as e:
     logger.error(f"[APP] Database init error: {e}")
+
+
+# ==================== Admin lock ====================
+#
+# Everything needs the admin login unless listed here, so new routes are private
+# by default. Without ADMIN_PASSWORD the admin side stays closed, not open.
+
+_PUBLIC_ENDPOINTS = {"index", "static", "api_public_deals", "health"}
+
+
+@app.before_request
+def require_admin():
+    if request.endpoint in _PUBLIC_ENDPOINTS:
+        return None
+
+    password = os.environ.get("ADMIN_PASSWORD", "")
+    if not password:
+        return "Admin is locked. Set ADMIN_PASSWORD on the server to enable it.", 503
+
+    username = os.environ.get("ADMIN_USERNAME") or "admin"
+    auth = request.authorization
+    given_user = (auth.username if auth else None) or ""
+    given_password = (auth.password if auth else None) or ""
+    user_ok = hmac.compare_digest(given_user.encode(), username.encode())
+    password_ok = hmac.compare_digest(given_password.encode(), password.encode())
+    if not (user_ok and password_ok):
+        return "Login required.", 401, {"WWW-Authenticate": 'Basic realm="PulseDeals Admin"'}
+
+    # Browsers resend Basic credentials automatically, so block other sites
+    # from triggering admin actions through a logged-in browser.
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
+        return "Cross-site request blocked.", 403
+    return None
 
 
 # ==================== Routes ====================

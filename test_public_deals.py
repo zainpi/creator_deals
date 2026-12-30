@@ -3,9 +3,14 @@
 Run: python3 -m unittest test_public_deals -v
 """
 
+import os
 import unittest
+from unittest import mock
 
 from database import GLOBAL_FEED_USER_ID, METHOD_FEED_USER_IDS, init_db, insert_product
+
+
+ADMIN = ("admin", "test-password")
 
 
 class TestPublicDeals(unittest.TestCase):
@@ -48,6 +53,37 @@ class TestPublicDeals(unittest.TestCase):
     def setUp(self):
         from app import app
         self.client = app.test_client()
+        env = mock.patch.dict(os.environ, {"ADMIN_PASSWORD": ADMIN[1]})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("ADMIN_USERNAME", None)
+
+    def test_only_public_routes_open_without_login(self):
+        from app import app, _PUBLIC_ENDPOINTS
+        with mock.patch("app.reset_db") as reset:
+            for rule in app.url_map.iter_rules():
+                if rule.endpoint in _PUBLIC_ENDPOINTS:
+                    continue
+                for method in rule.methods - {"HEAD"}:
+                    res = self.client.open(rule.rule, method=method)
+                    self.assertEqual(res.status_code, 401, f"{method} {rule.rule}")
+            reset.assert_not_called()
+        self.assertEqual(self.client.get("/api/config", auth=("admin", "wrong")).status_code, 401)
+        self.assertEqual(self.client.get("/api/config", auth=ADMIN).status_code, 200)
+
+    def test_admin_closed_when_password_not_set(self):
+        del os.environ["ADMIN_PASSWORD"]
+        self.assertEqual(self.client.get("/admin", auth=("admin", "")).status_code, 503)
+        self.assertEqual(self.client.get("/").status_code, 200)
+
+    def test_cross_site_admin_action_blocked(self):
+        with mock.patch("app.reset_db") as reset:
+            blocked = self.client.post("/api/reinit_db", auth=ADMIN, headers={"Sec-Fetch-Site": "cross-site"})
+            self.assertEqual(blocked.status_code, 403)
+            reset.assert_not_called()
+            allowed = self.client.post("/api/reinit_db", auth=ADMIN, headers={"Sec-Fetch-Site": "same-origin"})
+            self.assertEqual(allowed.status_code, 200)
+            reset.assert_called_once()
 
     def test_homepage_is_public_pulsedeals(self):
         res = self.client.get("/")
@@ -59,7 +95,7 @@ class TestPublicDeals(unittest.TestCase):
         self.assertNotIn("Category ID Test", html)
 
     def test_admin_keeps_scanner_controls(self):
-        res = self.client.get("/admin")
+        res = self.client.get("/admin", auth=ADMIN)
         self.assertEqual(res.status_code, 200)
         html = res.get_data(as_text=True)
         self.assertIn("PulseDeals Admin", html)
@@ -90,7 +126,7 @@ class TestPublicDeals(unittest.TestCase):
         conn.close()
 
     def test_existing_feed_route_still_works(self):
-        res = self.client.get("/api/feed")
+        res = self.client.get("/api/feed", auth=ADMIN)
         self.assertEqual(res.status_code, 200)
         self.assertIsInstance(res.get_json(), list)
 

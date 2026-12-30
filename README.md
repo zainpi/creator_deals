@@ -99,6 +99,10 @@ discord:
   webhook_url: YOUR_WEBHOOK
 ```
 
+## Admin login
+
+Set `ADMIN_PASSWORD` on the server (username `admin`, or set `ADMIN_USERNAME`). `/admin` and every API route except `/api/public/deals` and `/health` require it. Without it, admin stays closed.
+
 ## API Endpoints
 
 - `GET /` — Public PulseDeals feed
